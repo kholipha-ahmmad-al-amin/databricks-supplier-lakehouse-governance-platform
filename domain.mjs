@@ -1,0 +1,14 @@
+export class LakehouseError extends Error { constructor(code, message) { super(message); this.code = code; } }
+const requireRole = (actor, role) => { if (actor.role !== role) throw new LakehouseError('FORBIDDEN', 'The actor is not authorized for this lakehouse table transition.'); };
+export function createLakehouseRegistry() {
+  const tables = new Map(); const audit = [];
+  const record = (action, tableId, actor, detail = {}) => audit.push({ id: `AUD-${audit.length + 1}`, action, tableId, actor, detail, at: new Date().toISOString() });
+  const get = id => { const table = tables.get(id); if (!table) throw new LakehouseError('NOT_FOUND', 'The supplier lakehouse table was not found.'); return table; };
+  return {
+    define(actor, input) { requireRole(actor, 'lakehouse-engineer'); if (!/^TABLE-[A-Z0-9]{3,}$/.test(input.id || '') || !input.supplier || input.supplier.trim().length < 3 || !input.catalog || !input.tableName || !Array.isArray(input.qualityRules) || input.qualityRules.length === 0) throw new LakehouseError('VALIDATION', 'Identifier, supplier, catalog, table name, and quality rules are required.'); if (tables.has(input.id)) throw new LakehouseError('CONFLICT', 'The lakehouse table identifier already exists.'); const table = { id: input.id, supplier: input.supplier.trim(), catalog: input.catalog, tableName: input.tableName, qualityRules: [...input.qualityRules], state: 'defined', qualityReview: null }; tables.set(table.id, table); record('table.defined', table.id, actor.id); return { ...table }; },
+    review(actor, id, evidence) { requireRole(actor, 'data-quality-governor'); const table = get(id); if (table.state !== 'defined') throw new LakehouseError('CONFLICT', 'Only defined lakehouse tables can complete quality review.'); if (!evidence || evidence.trim().length < 25) throw new LakehouseError('VALIDATION', 'Quality review evidence must be at least 25 characters.'); table.state = 'reviewed'; table.qualityReview = { by: actor.id, evidence: evidence.trim() }; record('table.reviewed', id, actor.id); return { ...table }; },
+    release(actor, id) { requireRole(actor, 'lakehouse-operator'); const table = get(id); if (table.state !== 'reviewed') throw new LakehouseError('CONFLICT', 'Only reviewed lakehouse tables can be released.'); table.state = 'released'; record('table.released', id, actor.id); return { ...table }; },
+    rollback(actor, id, reason) { requireRole(actor, 'lakehouse-operator'); const table = get(id); if (table.state !== 'released') throw new LakehouseError('CONFLICT', 'Only released lakehouse tables can be rolled back.'); if (!reason || reason.trim().length < 12) throw new LakehouseError('VALIDATION', 'A detailed rollback reason is required.'); table.state = 'rolled-back'; record('table.rolled-back', id, actor.id, { reason: reason.trim() }); return { ...table }; },
+    get: id => ({ ...get(id) }), audit: () => audit.map(item => ({ ...item })), count: () => tables.size
+  };
+}

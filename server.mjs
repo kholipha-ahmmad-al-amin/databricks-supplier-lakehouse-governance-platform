@@ -1,0 +1,11 @@
+import express from 'express'; import { createLakehouseRegistry, LakehouseError } from './domain.mjs';
+const registry = createLakehouseRegistry(); const app = express(); app.use(express.json()); const actor = req => ({ id: req.header('x-actor-id') || 'anonymous', role: req.header('x-role') || 'anonymous' });
+const handle = (response, work) => { try { response.json(work()); } catch (error) { const status = error instanceof LakehouseError ? ({ VALIDATION: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409 }[error.code] || 500) : 500; response.status(status).json({ error: error.code || 'INTERNAL_ERROR', message: error.message }); } };
+app.get('/health', (_, response) => response.json({ status: 'ok', service: 'databricks-supplier-lakehouse-governance', tables: registry.count() }));
+app.post('/tables', (request, response) => handle(response, () => registry.define(actor(request), request.body)));
+app.post('/tables/:id/review', (request, response) => handle(response, () => registry.review(actor(request), request.params.id, request.body.evidence)));
+app.post('/tables/:id/release', (request, response) => handle(response, () => registry.release(actor(request), request.params.id)));
+app.post('/tables/:id/rollback', (request, response) => handle(response, () => registry.rollback(actor(request), request.params.id, request.body.reason)));
+app.get('/tables/:id', (request, response) => handle(response, () => registry.get(request.params.id)));
+app.get('/audit-events', (_, response) => response.json({ events: registry.audit() }));
+app.listen(Number(process.env.LAKEHOUSE_PORT || 24700), '0.0.0.0', () => console.log('supplier lakehouse governance service ready'));
